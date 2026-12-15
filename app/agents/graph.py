@@ -7,9 +7,9 @@ from app.agents.state import ClipSmithState
 from app.services.audio import extract_audio, get_video_duration
 from app.services.transcriber import transcribe_audio
 from app.services.video import generate_ass_subtitles, render_vertical_clip
-from app.services.llm import generate_clip_social_metadata
+from app.services.llm import generate_clip_social_metadata, unload_ollama_model
 from app.agents.highlight import find_highlights_from_transcript
-from app.agents.critic import evaluate_clip_hybrid
+from app.agents.critic import evaluate_clip_pre_render, verify_clip_post_render
 from app.config import Config
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,11 @@ def node_transcribe(state: ClipSmithState) -> Dict[str, Any]:
     duration = get_video_duration(video_path)
 
     logger.info(f"[{project_id}] Transcribing audio with word alignment...")
-    transcript_data = transcribe_audio(audio_path, language=state.get("language", "en"))
+    transcript_data = transcribe_audio(
+        audio_path,
+        language=state.get("language", Config.WHISPER_LANGUAGE),
+        enable_diarization=bool(state.get("enable_diarization", False))
+    )
 
     # Save full transcript into project results folder
     proj_name = state.get("project_title", project_id)
@@ -44,6 +48,7 @@ def node_transcribe(state: ClipSmithState) -> Dict[str, Any]:
         "audio_path": audio_path,
         "duration": duration,
         "transcript": transcript_data,
+        "is_mock_transcript": bool(transcript_data.get("is_mock", False)),
         "status_message": "Transcription complete."
     }
 
@@ -51,29 +56,72 @@ def node_find_highlights(state: ClipSmithState) -> Dict[str, Any]:
     """Node 2: Identify top candidate segments."""
     transcript = state.get("transcript", {})
     project_id = state["project_id"]
-    logger.info(f"[{project_id}] Finding engaging highlights from transcript...")
+    min_dur = int(state.get("min_duration", Config.DEFAULT_MIN_DURATION))
+    max_dur = int(state.get("max_duration", Config.DEFAULT_MAX_DURATION))
+    logger.info(f"[{project_id}] Finding engaging highlights ({min_dur}s-{max_dur}s)...")
 
-    candidates = find_highlights_from_transcript(transcript, max_clips=20)
+    candidates = find_highlights_from_transcript(
+        transcript,
+        max_clips=20,
+        min_duration=min_dur,
+        max_duration=max_dur
+    )
     if not candidates:
         logger.warning(f"[{project_id}] No candidate highlights found, creating fallback segment.")
         candidates = [{
             "start_time": 0.0,
-            "end_time": min(state.get("duration", 60.0), 60.0),
+            "end_time": min(state.get("duration", float(max_dur)), float(max_dur)),
             "summary": "Introduction clip",
-            "hook_reason": "Opening video hook"
+            "hook_reason": "Opening video hook",
+            "_fallback": True
         }]
 
+    is_llm_fallback = any(c.get("_fallback") for c in candidates)
     return {
         "candidate_highlights": candidates,
         "current_index": 0,
         "current_candidate": candidates[0],
         "revision_count": 0,
         "approved_clips": [],
+        "is_llm_fallback": is_llm_fallback,
         "status_message": f"Found {len(candidates)} highlight candidates."
     }
 
+def node_critic_pre(state: ClipSmithState) -> Dict[str, Any]:
+    """Node 3a: Pre-render Critic checks transcript, hook, and duration BEFORE FFmpeg render."""
+    project_id = state["project_id"]
+    candidate = state["current_candidate"]
+    idx = state.get("current_index", 0) + 1
+    rev = state.get("revision_count", 0)
+    segments = state.get("transcript", {}).get("segments", [])
+    min_dur = int(state.get("min_duration", Config.DEFAULT_MIN_DURATION))
+    max_dur = int(state.get("max_duration", Config.DEFAULT_MAX_DURATION))
+
+    logger.info(f"[{project_id}] Pre-render Critic evaluating clip #{idx} (rev {rev})...")
+    critic_result = evaluate_clip_pre_render(
+        candidate,
+        segments,
+        revision_count=rev,
+        min_duration=min_dur,
+        max_duration=max_dur
+    )
+
+    # Apply snapped word boundaries immediately if acceptable
+    updated_candidate = candidate
+    if critic_result.get("is_acceptable"):
+        updated_candidate = candidate.copy()
+        updated_candidate["start_time"] = critic_result.get("adjusted_start", candidate["start_time"])
+        updated_candidate["end_time"] = critic_result.get("adjusted_end", candidate["end_time"])
+
+    return {
+        "current_candidate": updated_candidate,
+        "critic_result": critic_result,
+        "is_llm_fallback": bool(state.get("is_llm_fallback") or critic_result.get("is_llm_fallback")),
+        "status_message": f"Pre-render Critic score: {critic_result.get('overall_score', 0)}/10"
+    }
+
 def node_editor(state: ClipSmithState) -> Dict[str, Any]:
-    """Node 3: Cut clip, generate ASS subtitles, and render 9:16 vertical video into results/project/clip_x/."""
+    """Node 4: Cut clip, generate 1-word ASS subtitles, and render 9:16 vertical video."""
     project_id = state["project_id"]
     candidate = state["current_candidate"]
     idx = state.get("current_index", 0) + 1
@@ -84,7 +132,6 @@ def node_editor(state: ClipSmithState) -> Dict[str, Any]:
 
     logger.info(f"[{project_id}] Editing clip #{idx} (rev {rev}): {start_t:.1f}s to {end_t:.1f}s")
 
-    # Gather words for this time segment
     segments = state.get("transcript", {}).get("segments", [])
     words_in_range = []
     for seg in segments:
@@ -92,7 +139,6 @@ def node_editor(state: ClipSmithState) -> Dict[str, Any]:
             if w.get("start", 0) >= (start_t - 0.2) and w.get("end", 0) <= (end_t + 0.2):
                 words_in_range.append(w)
 
-    # Destination folder: storage/results/<project_title>/clip_<idx>/
     proj_name = state.get("project_title", project_id)
     safe_folder = "".join([c for c in proj_name if c.isalnum() or c in (' ', '-', '_')]).strip() or project_id
     clip_dir = os.path.join(Config.STORAGE_RESULTS, safe_folder, f"clip_{idx}")
@@ -101,12 +147,13 @@ def node_editor(state: ClipSmithState) -> Dict[str, Any]:
     sub_path = os.path.join(clip_dir, "subtitle.ass")
     out_video = os.path.join(clip_dir, "video.mp4")
 
+    hook_title = candidate.get("summary") if state.get("hook_overlay") else None
     if words_in_range:
-        generate_ass_subtitles(words_in_range, start_t, sub_path)
+        generate_ass_subtitles(words_in_range, start_t, sub_path, hook_title=hook_title)
     else:
         sub_path = None
 
-    render_vertical_clip(
+    render_res = render_vertical_clip(
         video_path=state["video_path"],
         start_time=start_t,
         end_time=end_t,
@@ -116,32 +163,31 @@ def node_editor(state: ClipSmithState) -> Dict[str, Any]:
 
     return {
         "clip_index": idx,
-        "rendered_clip_path": out_video,
+        "layout_mode": render_res.get("layout_mode", "AUTO"),
+        "rendered_clip_path": render_res.get("output_path", out_video),
         "subtitle_ass_path": sub_path or "",
         "status_message": f"Rendered clip #{idx}."
     }
 
 
 def node_critic(state: ClipSmithState) -> Dict[str, Any]:
-    """Node 4: Hybrid Critic reviews boundaries, video render, and subtitle sync."""
+    """Node 5: Post-render Critic verifies video file integrity and subtitle sync."""
     project_id = state["project_id"]
     candidate = state["current_candidate"]
     idx = state.get("current_index", 0) + 1
-    rev = state.get("revision_count", 0)
-    segments = state.get("transcript", {}).get("segments", [])
+    pre_res = state.get("critic_result", {})
 
-    logger.info(f"[{project_id}] Critic evaluating clip #{idx} (rev {rev})...")
-    critic_result = evaluate_clip_hybrid(
+    logger.info(f"[{project_id}] Post-render Critic verifying clip #{idx}...")
+    critic_result = verify_clip_post_render(
+        pre_res,
         candidate,
-        segments,
         rendered_video_path=state.get("rendered_clip_path"),
-        subtitle_ass_path=state.get("subtitle_ass_path"),
-        revision_count=rev
+        subtitle_ass_path=state.get("subtitle_ass_path")
     )
 
     return {
         "critic_result": critic_result,
-        "status_message": f"Critic score: {critic_result.get('overall_score', 0)}/10"
+        "status_message": f"Critic verified: {critic_result.get('overall_score', 0)}/10"
     }
 
 def node_apply_revision(state: ClipSmithState) -> Dict[str, Any]:
@@ -210,6 +256,7 @@ def node_metadata(state: ClipSmithState) -> Dict[str, Any]:
         "revision_count": state.get("revision_count", 0),
         "video_path": out_video,
         "subtitle_path": state.get("subtitle_ass_path", ""),
+        "layout_mode": state.get("layout_mode", "AUTO"),
         "title": meta.get("title", f"Clip #{idx}"),
         "caption": meta.get("caption", ""),
         "hashtags": meta.get("hashtags", "#Shorts #AI")
@@ -224,7 +271,7 @@ def node_metadata(state: ClipSmithState) -> Dict[str, Any]:
     }
 
 def node_next_candidate(state: ClipSmithState) -> Dict[str, Any]:
-    """Move to next candidate in the queue."""
+    """Move to next candidate in the queue, or unload Ollama VRAM when finished."""
     next_idx = state.get("current_index", 0) + 1
     candidates = state.get("candidate_highlights", [])
     if next_idx < len(candidates):
@@ -234,6 +281,7 @@ def node_next_candidate(state: ClipSmithState) -> Dict[str, Any]:
             "revision_count": 0,
             "status_message": f"Processing next candidate ({next_idx + 1}/{len(candidates)})..."
         }
+    unload_ollama_model()
     return {
         "current_index": next_idx,
         "status_message": "All candidates processed."
@@ -241,21 +289,26 @@ def node_next_candidate(state: ClipSmithState) -> Dict[str, Any]:
 
 # --- Routing Logic ---
 
-def route_after_critic(state: ClipSmithState) -> Literal["apply_revision", "metadata", "next_candidate"]:
+def route_after_critic_pre(state: ClipSmithState) -> Literal["apply_revision", "editor", "next_candidate"]:
     critic = state.get("critic_result", {})
     if critic.get("needs_revision", False):
         return "apply_revision"
     elif critic.get("is_acceptable", False):
-        return "metadata"
+        return "editor"
     else:
-        # Rejected after max revisions
         return "next_candidate"
 
-def route_next_or_end(state: ClipSmithState) -> Literal["editor", "__end__"]:
+def route_after_critic_post(state: ClipSmithState) -> Literal["metadata", "next_candidate"]:
+    critic = state.get("critic_result", {})
+    if critic.get("is_acceptable", False):
+        return "metadata"
+    return "next_candidate"
+
+def route_next_or_end(state: ClipSmithState) -> Literal["critic_pre", "__end__"]:
     curr = state.get("current_index", 0)
     total = len(state.get("candidate_highlights", []))
     if curr < total:
-        return "editor"
+        return "critic_pre"
     return END
 
 # --- Graph Assembly ---
@@ -265,40 +318,51 @@ def build_clipsmith_graph():
 
     builder.add_node("transcriber", node_transcribe)
     builder.add_node("highlighter", node_find_highlights)
+    builder.add_node("critic_pre", node_critic_pre)
+    builder.add_node("apply_revision", node_apply_revision)
     builder.add_node("editor", node_editor)
     builder.add_node("critic", node_critic)
-    builder.add_node("apply_revision", node_apply_revision)
     builder.add_node("metadata", node_metadata)
     builder.add_node("next_candidate", node_next_candidate)
 
     builder.set_entry_point("transcriber")
     builder.add_edge("transcriber", "highlighter")
-    builder.add_edge("highlighter", "editor")
-    builder.add_edge("editor", "critic")
+    builder.add_edge("highlighter", "critic_pre")
 
-    # Conditional branch from Critic
+    # Pre-render Critic: revise boundaries, proceed to render, or skip candidate
     builder.add_conditional_edges(
-        "critic",
-        route_after_critic,
+        "critic_pre",
+        route_after_critic_pre,
         {
             "apply_revision": "apply_revision",
+            "editor": "editor",
+            "next_candidate": "next_candidate"
+        }
+    )
+
+    # Revision loops back to pre-render Critic (no wasted FFmpeg render)
+    builder.add_edge("apply_revision", "critic_pre")
+
+    # Editor -> Post-render Critic -> Metadata or skip
+    builder.add_edge("editor", "critic")
+    builder.add_conditional_edges(
+        "critic",
+        route_after_critic_post,
+        {
             "metadata": "metadata",
             "next_candidate": "next_candidate"
         }
     )
 
-    # Revision loops back to Editor
-    builder.add_edge("apply_revision", "editor")
-
     # Metadata moves to next candidate
     builder.add_edge("metadata", "next_candidate")
 
-    # Next candidate loops or ends
+    # Next candidate loops to critic_pre or ends
     builder.add_conditional_edges(
         "next_candidate",
         route_next_or_end,
         {
-            "editor": "editor",
+            "critic_pre": "critic_pre",
             END: END
         }
     )

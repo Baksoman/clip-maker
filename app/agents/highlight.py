@@ -4,10 +4,31 @@ from app.services.llm import find_candidate_highlights
 
 logger = logging.getLogger(__name__)
 
-def find_highlights_from_transcript(transcript: Dict[str, Any], max_clips: int = 20) -> List[Dict[str, Any]]:
+def _snap_to_sentence_end(segments: List[Dict[str, Any]], start_t: float, target_end: float, min_dur: float, max_dur: float) -> float:
+    """Snap end_time to the nearest segment/sentence boundary within [min_dur, max_dur]."""
+    best_end = target_end
+    best_dist = float("inf")
+    for seg in segments:
+        s_end = float(seg.get("end", 0.0))
+        dur = s_end - start_t
+        if min_dur <= dur <= max_dur:
+            dist = abs(s_end - target_end)
+            if dist < best_dist:
+                best_dist = dist
+                best_end = s_end
+    if best_dist < float("inf"):
+        return round(best_end, 2)
+    return round(max(start_t + min_dur, min(target_end, start_t + max_dur)), 2)
+
+def find_highlights_from_transcript(
+    transcript: Dict[str, Any],
+    max_clips: int = 20,
+    min_duration: int = 25,
+    max_duration: int = 60
+) -> List[Dict[str, Any]]:
     """
-    Chunk transcript into ~10 minute blocks, find candidate highlights via LLM (max 20 clips, 60s each),
-    and remove overlaps.
+    Chunk transcript into ~10 minute blocks, find candidate highlights via LLM
+    within [min_duration, max_duration] seconds, snap to sentence ends, and remove overlaps.
     """
     segments = transcript.get("segments", [])
     if not segments:
@@ -33,26 +54,32 @@ def find_highlights_from_transcript(transcript: Dict[str, Any], max_clips: int =
     for chunk in chunks:
         chunk_text = "\n".join([f"[{s.get('start', 0):.1f}s - {s.get('end', 0):.1f}s] {s.get('text', '')}" for s in chunk])
         start_offset = chunk[0].get("start", 0.0)
-        candidates = find_candidate_highlights(chunk_text, start_offset=start_offset)
+        candidates = find_candidate_highlights(
+            chunk_text,
+            start_offset=start_offset,
+            min_duration=min_duration,
+            max_duration=max_duration
+        )
         all_candidates.extend(candidates)
 
-    # Validate duration (must be between 50 and 90 seconds) & deduplicate overlaps
+    # Validate duration within [min_duration, max_duration] & deduplicate overlaps
     deduped = []
     for cand in all_candidates:
-        c_start = float(cand.get("start_time", 0.0))
+        c_start = max(0.0, float(cand.get("start_time", 0.0)))
         c_end = float(cand.get("end_time", 0.0))
         dur = c_end - c_start
 
-        if dur < 58.0 or dur > 62.0:
-            c_end = c_start + 60.0  # Clamp to exactly 60s
-            cand["end_time"] = round(c_end, 2)
+        if dur < min_duration or dur > max_duration:
+            target = c_start + max(min_duration, min(dur, max_duration))
+            c_end = _snap_to_sentence_end(segments, c_start, target, min_duration, max_duration)
+            cand["start_time"] = round(c_start, 2)
+            cand["end_time"] = c_end
 
         # Check if overlaps with existing selected candidate
         overlap = False
         for existing in deduped:
             e_start = existing.get("start_time", 0.0)
             e_end = existing.get("end_time", 0.0)
-            # Overlap condition: start is before existing end and end is after existing start
             if max(c_start, e_start) < min(c_end, e_end):
                 overlap = True
                 break

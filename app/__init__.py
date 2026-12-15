@@ -35,6 +35,8 @@ def create_app(config_class=Config):
                 clip_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(clips);")).fetchall()]
                 if "clip_status" not in clip_cols:
                     conn.execute(text("ALTER TABLE clips ADD COLUMN clip_status TEXT DEFAULT 'PENDING';"))
+                if "layout_mode" not in clip_cols:
+                    conn.execute(text("ALTER TABLE clips ADD COLUMN layout_mode VARCHAR(32) DEFAULT 'AUTO';"))
                 conn.commit()
 
     # Support reverse proxies like JupyterHub / jupyter-server-proxy

@@ -68,14 +68,20 @@ def extract_json(text: str) -> Any:
             pass
     return None
 
-def find_candidate_highlights(transcript_chunk: str, start_offset: float = 0.0) -> List[Dict[str, Any]]:
+def find_candidate_highlights(
+    transcript_chunk: str,
+    start_offset: float = 0.0,
+    min_duration: int = 25,
+    max_duration: int = 60
+) -> List[Dict[str, Any]]:
     """
-    Prompt LLM to pick engaging, coherent exactly-60s highlight candidates from transcript text.
+    Prompt LLM to pick engaging, coherent highlight candidates from transcript text
+    within [min_duration, max_duration] seconds, ending on a complete sentence.
     """
     system_prompt = (
         "You are an expert viral video editor specializing in short-form content (TikTok, YouTube Shorts, Reels). "
-        "Analyze the transcript and identify up to 3 the most captivating, self-contained segments. "
-        "Duration of each clip MUST be exactly 60 seconds (strict requirement). "
+        "Analyze the transcript and identify up to 3 of the most captivating, self-contained segments. "
+        f"Duration of each clip MUST be between {min_duration} and {max_duration} seconds, ending cleanly at a sentence boundary. "
         "Each clip must have an engaging opening hook and end with a clear takeaway. "
         "Respond ONLY with a JSON array."
     )
@@ -99,14 +105,15 @@ Output a JSON array of highlights with this exact schema:
     if isinstance(parsed, list) and len(parsed) > 0:
         return parsed
 
-    # Heuristic fallback if LLM offline (enforce 60s)
-    logger.info("Using heuristic highlight selection (60s duration).")
+    # Heuristic fallback if LLM offline
+    logger.info(f"Using heuristic highlight selection ({max_duration}s duration).")
     return [
         {
             "start_time": round(start_offset + 1.0, 2),
-            "end_time": round(start_offset + 61.0, 2),
+            "end_time": round(start_offset + 1.0 + max_duration, 2),
             "hook_reason": "Strong opening statement on innovative technology.",
-            "summary": "Key discussion on modern multi-agent systems."
+            "summary": "Key discussion on modern multi-agent systems.",
+            "_fallback": True
         }
     ]
 
@@ -149,7 +156,8 @@ Respond with this exact JSON format:
         "overall_score": 8,
         "is_acceptable": True,
         "critique": "The clip maintains clear focus and narrative coherence.",
-        "suggestion": "Good to export."
+        "suggestion": "Good to export.",
+        "_fallback": True
     }
 
 def generate_clip_social_metadata(clip_text: str, summary: str) -> Dict[str, Any]:
@@ -180,5 +188,6 @@ Return JSON with:
     return {
         "title": "Why Multi-Agent AI Changes Everything",
         "caption": "The future of automated video creation is here. Watch till the end! #shorts",
-        "hashtags": "#AI #Automation #Productivity #VideoEditing #TechTrends"
+        "hashtags": "#AI #Automation #Productivity #VideoEditing #TechTrends",
+        "_fallback": True
     }

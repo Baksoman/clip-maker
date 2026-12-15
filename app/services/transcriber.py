@@ -6,30 +6,34 @@ from app.config import Config
 
 logger = logging.getLogger(__name__)
 
-def transcribe_audio(audio_path: str, language: str = "en") -> Dict[str, Any]:
+def transcribe_audio(audio_path: str, language: str = "auto", enable_diarization: bool = False) -> Dict[str, Any]:
     """
     Transcribe audio with word-level timestamps using WhisperX.
+    Supports language='auto' detection and optional speaker diarization (requires HF_TOKEN).
     Uses gpu_lock to ensure exclusive GPU usage and unloads model after completion.
     """
     device, compute_type = get_device_and_compute_type(Config.DEVICE, Config.COMPUTE_TYPE)
     model_name = Config.WHISPER_MODEL
+    req_lang = None if not language or language.lower() == "auto" else language.lower()
 
-    logger.info(f"Starting transcription on {device} ({compute_type}) using model '{model_name}'...")
+    logger.info(f"Starting transcription on {device} ({compute_type}) using model '{model_name}' (lang={req_lang or 'auto'})...")
 
     with gpu_lock:
         try:
             import whisperx
             # 1. Load WhisperX model
-            model = whisperx.load_model(
-                model_name,
-                device=device,
-                compute_type=compute_type,
-                language=language
-            )
+            load_kwargs = {"device": device, "compute_type": compute_type}
+            if req_lang:
+                load_kwargs["language"] = req_lang
+            model = whisperx.load_model(model_name, **load_kwargs)
 
             # 2. Transcribe audio
             audio = whisperx.load_audio(audio_path)
-            raw_result = model.transcribe(audio, batch_size=16, language=language)
+            trans_kwargs = {"batch_size": 16}
+            if req_lang:
+                trans_kwargs["language"] = req_lang
+            raw_result = model.transcribe(audio, **trans_kwargs)
+            detected_lang = raw_result.get("language") or req_lang or "en"
 
             # Free the transcription model before loading the alignment model
             del model
@@ -37,7 +41,7 @@ def transcribe_audio(audio_path: str, language: str = "en") -> Dict[str, Any]:
 
             # 3. Align whisper output to get precise word-level timestamps
             align_model, metadata = whisperx.load_align_model(
-                language_code=language,
+                language_code=detected_lang,
                 device=device
             )
             aligned_result = whisperx.align(
@@ -52,17 +56,33 @@ def transcribe_audio(audio_path: str, language: str = "en") -> Dict[str, Any]:
             del align_model
             clean_memory()
 
+            # 4. Optional Speaker Diarization (requires HF_TOKEN)
+            if enable_diarization and Config.HF_TOKEN:
+                try:
+                    diarize_cls = getattr(whisperx, "DiarizationPipeline", None)
+                    if diarize_cls is None:
+                        from whisperx.diarize import DiarizationPipeline as diarize_cls
+                    diarize_model = diarize_cls(use_auth_token=Config.HF_TOKEN, device=device)
+                    diarize_segments = diarize_model(audio)
+                    aligned_result = whisperx.assign_word_speakers(diarize_segments, aligned_result)
+                    del diarize_model
+                    clean_memory()
+                    logger.info("Speaker diarization applied.")
+                except Exception as de:
+                    logger.warning(f"Speaker diarization skipped: {de}")
+
             full_text = " ".join([seg.get("text", "").strip() for seg in aligned_result["segments"]])
 
             return {
-                "language": language,
+                "language": detected_lang,
                 "full_text": full_text,
-                "segments": aligned_result["segments"]
+                "segments": aligned_result["segments"],
+                "is_mock": False
             }
 
         except ImportError:
             logger.warning("WhisperX is not installed. Generating structured mock transcript for testing pipeline.")
-            return _generate_mock_transcript(audio_path, language)
+            return _generate_mock_transcript(audio_path, req_lang or "en")
         except Exception as e:
             logger.error(f"WhisperX transcription failed: {e}")
             raise e
@@ -112,5 +132,6 @@ def _generate_mock_transcript(audio_path: str, language: str) -> Dict[str, Any]:
     return {
         "language": language,
         "full_text": full_text,
-        "segments": segments
+        "segments": segments,
+        "is_mock": True
     }

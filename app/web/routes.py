@@ -48,26 +48,29 @@ def view_clips():
 @web_bp.route("/upload", methods=["POST"])
 def upload_video():
     try:
-        logger.info(f"Upload request received - Content-Type: {request.content_type}")
-        logger.info(f"Request files: {list(request.files.keys())}")
-        logger.info(f"Request form: {list(request.form.keys())}")
-        
-        if "video" not in request.files:
-            logger.error("No video file in request.files")
-            return jsonify({"error": "No video file provided"}), 400
+        video_url = (request.form.get("video_url") or "").strip()
+        file = request.files.get("video")
+        has_file = bool(file and file.filename)
 
-        file = request.files["video"]
-        logger.info(f"Video file received - filename: {file.filename}, content_type: {file.content_type}")
-        
-        if file.filename == "" or not allowed_file(file.filename):
-            logger.error(f"Invalid file format: {file.filename}")
+        if not has_file and not video_url:
+            return jsonify({"error": "Pilih file video atau masukkan URL video."}), 400
+
+        if has_file and not allowed_file(file.filename):
             return jsonify({"error": "Format video tidak valid. Gunakan MP4, MOV, AVI, MKV, atau WEBM"}), 400
 
-        title = request.form.get("title", "").strip() or file.filename.rsplit(".", 1)[0]
-        safe_name = secure_filename(file.filename)
-        logger.info(f"Processing upload - title: {title}, safe_name: {safe_name}")
+        language = (request.form.get("language") or Config.WHISPER_LANGUAGE).strip().lower()
+        min_dur = max(10, min(120, int(request.form.get("min_duration") or Config.DEFAULT_MIN_DURATION)))
+        max_dur = max(min_dur, min(180, int(request.form.get("max_duration") or Config.DEFAULT_MAX_DURATION)))
+        hook_overlay = request.form.get("hook_overlay") in ("on", "true", "1", "yes")
+        enable_diarization = request.form.get("enable_diarization") in ("on", "true", "1", "yes")
 
-        # Save to storage temp as requested in requirement #1
+        if has_file:
+            title = request.form.get("title", "").strip() or file.filename.rsplit(".", 1)[0]
+            safe_name = secure_filename(file.filename)
+        else:
+            title = request.form.get("title", "").strip() or "Video URL"
+            safe_name = "url_download.mp4"
+
         project = Project(
             title=title,
             original_filename=safe_name,
@@ -77,28 +80,33 @@ def upload_video():
         db.session.add(project)
         db.session.flush()
 
-        save_filename = f"{project.id}_{safe_name}"
-        save_path = os.path.join(Config.STORAGE_TEMP, save_filename)
-        logger.info(f"Saving video to: {save_path}")
-        
-        file.save(save_path)
-        logger.info(f"Video saved successfully - size: {os.path.getsize(save_path)} bytes")
+        if has_file:
+            save_filename = f"{project.id}_{safe_name}"
+            save_path = os.path.join(Config.STORAGE_TEMP, save_filename)
+            file.save(save_path)
+            project.video_path = save_path
 
-        project.video_path = save_path
+        options = {
+            "language": language,
+            "min_duration": min_dur,
+            "max_duration": max_dur,
+            "hook_overlay": hook_overlay,
+            "enable_diarization": enable_diarization,
+            "source_url": video_url if not has_file else ""
+        }
 
-        # Create Job
         job = Job(
             project_id=project.id,
             step="PENDING",
             progress=0,
-            message="Menunggu antrean worker..."
+            message="Menunggu antrean worker...",
+            status_detail=json.dumps({"options": options})
         )
         db.session.add(job)
         db.session.commit()
-        
-        logger.info(f"Project {project.id} created successfully, redirecting to job page")
+
         return redirect(url_for("web.view_job", project_id=project.id))
-        
+
     except Exception as e:
         logger.exception(f"Upload error: {str(e)}")
         db.session.rollback()
@@ -300,6 +308,90 @@ def download_clip(clip_id):
                 pass
 
     return "Video not found", 404
+
+@web_bp.route("/api/clips/<int:clip_id>/rerender", methods=["POST"])
+def rerender_clip(clip_id):
+    """Manual trim, subtitle text edit, and layout mode override for a single clip."""
+    clip = Clip.query.get_or_404(clip_id)
+    project = Project.query.get_or_404(clip.project_id)
+
+    if not project.video_path or not os.path.exists(project.video_path):
+        return jsonify({
+            "success": False,
+            "error": "Video sumber sudah dihapus dari storage/temp. Set CLEANUP_TEMP=False di .env untuk re-render manual."
+        }), 400
+
+    data = request.get_json(silent=True) or {}
+    try:
+        start_t = max(0.0, float(data.get("start_time", clip.start_time)))
+        end_t = float(data.get("end_time", clip.end_time))
+        if end_t <= start_t + 1.0:
+            return jsonify({"success": False, "error": "end_time harus minimal 1 detik lebih besar dari start_time."}), 400
+
+        layout_mode = (data.get("layout_mode") or clip.layout_mode or "AUTO").upper()
+        hook_overlay = bool(data.get("hook_overlay", False))
+        edited_text = (data.get("subtitle_text") or "").strip()
+
+        words_in_range = []
+        if project.transcript:
+            for seg in project.transcript.get_segments():
+                for w in seg.get("words", []):
+                    if w.get("start", 0) >= (start_t - 0.2) and w.get("end", 0) <= (end_t + 0.2):
+                        words_in_range.append(dict(w))
+
+        # Apply manual subtitle text edits while keeping 1-word-per-event timing
+        if edited_text:
+            new_tokens = edited_text.split()
+            if words_in_range and len(new_tokens) == len(words_in_range):
+                for w_obj, tok in zip(words_in_range, new_tokens):
+                    w_obj["word"] = tok
+            elif new_tokens:
+                span = max(0.5, (end_t - start_t) / len(new_tokens))
+                words_in_range = [
+                    {
+                        "word": tok,
+                        "start": round(start_t + i * span, 2),
+                        "end": round(start_t + (i + 1) * span, 2)
+                    }
+                    for i, tok in enumerate(new_tokens)
+                ]
+
+        from app.services.video import generate_ass_subtitles, render_vertical_clip
+
+        clip_dir = os.path.dirname(clip.video_path) if clip.video_path else os.path.join(
+            Config.STORAGE_RESULTS, project.id, f"clip_{clip.clip_index}"
+        )
+        os.makedirs(clip_dir, exist_ok=True)
+        sub_path = os.path.join(clip_dir, "subtitle.ass")
+        out_video = os.path.join(clip_dir, "video.mp4")
+
+        hook_title = clip.title if hook_overlay else None
+        if words_in_range:
+            generate_ass_subtitles(words_in_range, start_t, sub_path, hook_title=hook_title)
+        else:
+            sub_path = None
+
+        render_res = render_vertical_clip(
+            video_path=project.video_path,
+            start_time=start_t,
+            end_time=end_t,
+            output_path=out_video,
+            subtitle_ass_path=sub_path,
+            force_mode=layout_mode
+        )
+
+        clip.start_time = round(start_t, 2)
+        clip.end_time = round(end_t, 2)
+        clip.duration = round(end_t - start_t, 2)
+        clip.layout_mode = render_res.get("layout_mode", layout_mode)
+        clip.video_path = render_res.get("output_path", out_video)
+        clip.subtitle_path = sub_path or ""
+        db.session.commit()
+
+        return jsonify({"success": True, "clip": clip.to_dict()})
+    except Exception as e:
+        logger.exception(f"Rerender error for clip {clip_id}: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 @web_bp.route("/api/clips/<int:clip_id>", methods=["DELETE", "POST"])
 def delete_clip(clip_id):

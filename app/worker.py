@@ -19,10 +19,28 @@ class ClipWorker:
 
     def start(self):
         if not self.is_running:
+            self._recover_interrupted_jobs()
             self.is_running = True
             self.thread = Thread(target=self._run_loop, daemon=True)
             self.thread.start()
             logger.info("Background ClipWorker thread started.")
+
+    def _recover_interrupted_jobs(self):
+        """Reset jobs stuck in active states after an unexpected server restart."""
+        try:
+            with self.app.app_context():
+                stuck_jobs = Job.query.filter(
+                    ~Job.step.in_(["PENDING", "DONE", "ERROR"])
+                ).all()
+                for j in stuck_jobs:
+                    j.step = "PENDING"
+                    j.progress = 0
+                    j.message = "Memulihkan antrean setelah server restart..."
+                if stuck_jobs:
+                    db.session.commit()
+                    logger.info(f"Recovered {len(stuck_jobs)} interrupted job(s) back to PENDING.")
+        except Exception as e:
+            logger.warning(f"Job recovery check failed: {e}")
 
     def _run_loop(self):
         while self.is_running:
@@ -47,26 +65,74 @@ class ClipWorker:
 
             logger.info(f"Starting processing for Project: {project.id} ({project.title})")
             project.status = "PROCESSING"
-            job.step = "TRANSCRIBING"
-            job.progress = 10
-            job.message = "Mengekstrak audio dan transkripsi dengan WhisperX..."
+
+            # Parse persisted job options if present
+            existing_detail = {}
+            if job.status_detail:
+                try:
+                    existing_detail = json.loads(job.status_detail)
+                except Exception:
+                    existing_detail = {}
+            options = existing_detail.get("options", {})
 
             status_data = {
+                "options": options,
                 "transcript": "",
                 "highlights": [],
                 "edited_clips": [],
-                "critic_reviews": []
+                "critic_reviews": [],
+                "is_mock_transcript": False,
+                "is_llm_fallback": False
             }
-            job.status_detail = json.dumps(status_data)
-            db.session.commit()
 
             try:
+                # Download from URL via yt-dlp if source_url is provided
+                source_url = (options.get("source_url") or "").strip()
+                if source_url and (not project.video_path or not os.path.exists(project.video_path)):
+                    job.step = "DOWNLOADING"
+                    job.progress = 5
+                    job.message = "Mengunduh video dari URL menggunakan yt-dlp..."
+                    job.status_detail = json.dumps(status_data)
+                    db.session.commit()
+
+                    import yt_dlp
+                    out_tpl = os.path.join(Config.STORAGE_TEMP, f"{project.id}_source.%(ext)s")
+                    ydl_opts = {
+                        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                        "outtmpl": out_tpl,
+                        "merge_output_format": "mp4",
+                        "quiet": True,
+                        "no_warnings": True,
+                    }
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(source_url, download=True)
+                        downloaded_path = ydl.prepare_filename(info)
+                        if not os.path.exists(downloaded_path):
+                            mp4_candidate = os.path.join(Config.STORAGE_TEMP, f"{project.id}_source.mp4")
+                            if os.path.exists(mp4_candidate):
+                                downloaded_path = mp4_candidate
+                        project.video_path = downloaded_path
+                        if info and info.get("title") and project.title == "Video URL":
+                            project.title = info["title"][:200]
+                        project.original_filename = os.path.basename(downloaded_path)
+                        db.session.commit()
+
+                job.step = "TRANSCRIBING"
+                job.progress = 10
+                job.message = "Mengekstrak audio dan transkripsi dengan WhisperX..."
+                job.status_detail = json.dumps(status_data)
+                db.session.commit()
+
                 graph = build_clipsmith_graph()
                 initial_state = {
                     "project_id": project.id,
                     "project_title": project.title,
                     "video_path": project.video_path,
-                    "language": "en"
+                    "language": options.get("language", Config.WHISPER_LANGUAGE),
+                    "min_duration": int(options.get("min_duration", Config.DEFAULT_MIN_DURATION)),
+                    "max_duration": int(options.get("max_duration", Config.DEFAULT_MAX_DURATION)),
+                    "hook_overlay": bool(options.get("hook_overlay", False)),
+                    "enable_diarization": bool(options.get("enable_diarization", False)),
                 }
 
                 # Stream execution step-by-step
@@ -74,6 +140,7 @@ class ClipWorker:
                     for node_name, node_val in output_step.items():
                         if node_name == "transcriber":
                             transcript_data = node_val.get("transcript", {})
+                            status_data["is_mock_transcript"] = bool(node_val.get("is_mock_transcript", False))
                             if transcript_data:
                                 full_text = transcript_data.get("full_text", "")
                                 status_data["transcript"] = full_text
@@ -93,6 +160,8 @@ class ClipWorker:
 
                         elif node_name == "highlighter":
                             candidates = node_val.get("candidate_highlights", [])
+                            if node_val.get("is_llm_fallback"):
+                                status_data["is_llm_fallback"] = True
                             status_data["highlights"] = [
                                 {
                                     "index": i + 1,
@@ -107,6 +176,15 @@ class ClipWorker:
                             job.step = "FINDING_HIGHLIGHTS"
                             job.progress = 40
                             job.message = f"Ditemukan {len(candidates)} momen highlight potensial."
+                            job.status_detail = json.dumps(status_data)
+                            db.session.commit()
+
+                        elif node_name == "critic_pre":
+                            c_res = node_val.get("critic_result", {})
+                            if node_val.get("is_llm_fallback"):
+                                status_data["is_llm_fallback"] = True
+                            job.step = "CRITIQUING"
+                            job.message = f"Pre-render Critic: skor {c_res.get('overall_score', 0)}/10"
                             job.status_detail = json.dumps(status_data)
                             db.session.commit()
 
@@ -193,6 +271,7 @@ class ClipWorker:
                                         clip_status="APPROVED",
                                         video_path=latest_clip.get("video_path"),
                                         subtitle_path=latest_clip.get("subtitle_path"),
+                                        layout_mode=latest_clip.get("layout_mode", "AUTO"),
                                         title=latest_clip.get("title"),
                                         caption=latest_clip.get("caption"),
                                         hashtags=latest_clip.get("hashtags")
@@ -221,13 +300,14 @@ class ClipWorker:
                 db.session.commit()
 
             finally:
-                # Requirement 6: Hapus video yang diupload dari folder temp untuk hemat storage
-                try:
-                    if project.video_path and os.path.exists(project.video_path):
-                        os.remove(project.video_path)
-                        logger.info(f"Cleaned up temporary uploaded video: {project.video_path}")
-                except Exception as del_err:
-                    logger.warning(f"Could not remove temp video: {del_err}")
+                # Hapus video sumber dari temp hanya jika CLEANUP_TEMP=True (jika False, re-render manual tetap tersedia)
+                if Config.CLEANUP_TEMP:
+                    try:
+                        if project.video_path and os.path.exists(project.video_path):
+                            os.remove(project.video_path)
+                            logger.info(f"Cleaned up temporary uploaded video: {project.video_path}")
+                    except Exception as del_err:
+                        logger.warning(f"Could not remove temp video: {del_err}")
 
                 # Clean up temporary audio file
                 try:

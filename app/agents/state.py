@@ -34,13 +34,20 @@ class ApprovedClip(TypedDict):
 
 class ClipSmithState(TypedDict, total=False):
     project_id: str
+    project_title: str
     video_path: str
     audio_path: str
     duration: float
     language: str
+    min_duration: int
+    max_duration: int
+    hook_overlay: bool
+    enable_diarization: bool
 
     # Transcript data
     transcript: Dict[str, Any]
+    is_mock_transcript: bool
+    is_llm_fallback: bool
 
     # Highlight finding
     candidate_highlights: List[Dict[str, Any]]
@@ -48,6 +55,8 @@ class ClipSmithState(TypedDict, total=False):
     current_candidate: Dict[str, Any]
 
     # Editor output
+    clip_index: int
+    layout_mode: str
     rendered_clip_path: str
     subtitle_ass_path: str
 

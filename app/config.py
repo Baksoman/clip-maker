@@ -26,7 +26,13 @@ class Config:
 
     # Speech-to-text (WhisperX)
     WHISPER_MODEL = os.getenv("WHISPER_MODEL", "medium")
-    WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "en")
+    WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "auto")
+    HF_TOKEN = os.getenv("HF_TOKEN", "")
+
+    # Clipping defaults
+    DEFAULT_MIN_DURATION = int(os.getenv("DEFAULT_MIN_DURATION", 25))
+    DEFAULT_MAX_DURATION = int(os.getenv("DEFAULT_MAX_DURATION", 60))
+    CLEANUP_TEMP = os.getenv("CLEANUP_TEMP", "False").lower() in ("true", "1", "yes")
 
     # LLM (Ollama)
     LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434")

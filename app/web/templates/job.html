@@ -65,6 +65,13 @@
             </a>
         </div>
 
+        <!-- Fallback Warning Banner -->
+        <div x-show="details.is_mock_transcript || details.is_llm_fallback" class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1">
+            <div class="font-bold">Peringatan Mode Fallback</div>
+            <div x-show="details.is_mock_transcript">WhisperX tidak aktif/gagal — transkrip menggunakan data mock.</div>
+            <div x-show="details.is_llm_fallback">Ollama tidak merespons — pemilihan highlight/critic menggunakan heuristik fallback.</div>
+        </div>
+
         <!-- 4 Agents Status Flow -->
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
             <div class="p-2.5 rounded-lg border text-xs transition-colors" :class="getStepClass('TRANSCRIBING', 1)">

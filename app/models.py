@@ -100,6 +100,7 @@ class Clip(db.Model):
     clip_status = db.Column(db.String(32), default="PENDING")  # PENDING, EDITING, CRITIQUING, APPROVED, REJECTED
 
     # Generated files & metadata
+    layout_mode = db.Column(db.String(32), default="AUTO")
     video_path = db.Column(db.String(512), nullable=True)
     subtitle_path = db.Column(db.String(512), nullable=True)
     title = db.Column(db.String(255), nullable=True)
@@ -123,5 +124,6 @@ class Clip(db.Model):
             "title": self.title,
             "caption": self.caption,
             "hashtags": self.hashtags,
+            "layout_mode": self.layout_mode or "AUTO",
             "video_url": f"/api/clips/{self.id}/video" if self.video_path else None
         }

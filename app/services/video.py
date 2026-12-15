@@ -36,7 +36,7 @@ def _make_center_crop_layout(width: int, height: int) -> Dict[str, Any]:
         "description": f"Tanpa wajah; crop tengah 9:16 ({crop_w}x{crop_h} at x={crop_x}, y={crop_y})."
     }
 
-def _make_single_speaker_layout(width: int, height: int, median_x: float) -> Dict[str, Any]:
+def _make_single_speaker_layout(width: int, height: int, median_x: float, dynamic_points: List[Tuple[float, float]] = None) -> Dict[str, Any]:
     target_aspect = 9.0 / 16.0
     current_aspect = width / max(1, height)
 
@@ -44,9 +44,27 @@ def _make_single_speaker_layout(width: int, height: int, median_x: float) -> Dic
         crop_h = height if height % 2 == 0 else height - 1
         crop_w = int(round(crop_h * target_aspect))
         crop_w = crop_w if crop_w % 2 == 0 else crop_w - 1
-        crop_x = max(0, min(int(round(median_x - crop_w / 2.0)), width - crop_w))
-        crop_x = crop_x if crop_x % 2 == 0 else crop_x - 1
+
+        def clamp_x(cx: float) -> int:
+            x = max(0, min(int(round(cx - crop_w / 2.0)), width - crop_w))
+            return x if x % 2 == 0 else x - 1
+
+        crop_x = clamp_x(median_x)
         crop_y = 0
+
+        # Use piecewise dynamic crop expression if speaker shifts >= 60px across samples
+        x_expr = str(crop_x)
+        desc_suffix = f"x={crop_x}"
+        if dynamic_points and len(dynamic_points) >= 2:
+            xs = [(t_rel, clamp_x(cx)) for t_rel, cx in dynamic_points]
+            if max(x for _, x in xs) - min(x for _, x in xs) >= 60:
+                # Build nested if(lt(t\,t_mid)\,x_i\,...) from right to left
+                expr = str(xs[-1][1])
+                for i in range(len(xs) - 2, -1, -1):
+                    t_mid = (xs[i][0] + xs[i + 1][0]) / 2.0
+                    expr = f"if(lt(t\\,{t_mid:.2f})\\,{xs[i][1]}\\,{expr})"
+                x_expr = f"'{expr}'"
+                desc_suffix = f"dynamic tracking ({len(xs)} segmen)"
     else:
         crop_w = width if width % 2 == 0 else width - 1
         crop_h = int(round(crop_w / target_aspect))
@@ -54,12 +72,14 @@ def _make_single_speaker_layout(width: int, height: int, median_x: float) -> Dic
         crop_x = 0
         crop_y = max(0, (height - crop_h) // 2)
         crop_y = crop_y if crop_y % 2 == 0 else crop_y - 1
+        x_expr = str(crop_x)
+        desc_suffix = f"x={crop_x}"
 
     return {
         "mode": "SINGLE_SPEAKER",
-        "filtergraph": f"[0:v]crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale=1080:1920:flags=lanczos[cropped]",
+        "filtergraph": f"[0:v]crop={crop_w}:{crop_h}:{x_expr}:{crop_y},scale=1080:1920:flags=lanczos[cropped]",
         "crop_box": (crop_x, crop_y, crop_w, crop_h),
-        "description": f"Satu pembicara terdeteksi; smart-crop 9:16 fokus ke wajah (x={crop_x})."
+        "description": f"Satu pembicara terdeteksi; smart-crop 9:16 fokus ke wajah ({desc_suffix})."
     }
 
 def _make_podcast_split_layout(width: int, height: int, left_cx: float, right_cx: float) -> Dict[str, Any]:
@@ -143,14 +163,15 @@ def detect_video_layout(
     video_path: str,
     start_time: float,
     end_time: float,
-    sample_count: int = 5
+    sample_count: int = None,
+    force_mode: str = "AUTO"
 ) -> Dict[str, Any]:
     """
     Automatic heuristic layout detection based on speaker/face composition:
     1. Zero faces -> CENTER_CROP (9:16 center crop)
     2. Small face in corner -> STREAMING (Top: facecam 1080x720, Bottom: gameplay 1080x1200)
     3. Two separate faces (left & right) -> PODCAST_SPLIT (Top: Speaker 1, Bottom: Speaker 2, each 1080x960)
-    4. One prominent face in center/side -> SINGLE_SPEAKER (Smart Crop 9:16 focused on speaker)
+    4. One prominent face in center/side -> SINGLE_SPEAKER (Dynamic Smart Crop 9:16 focused on speaker)
     """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -163,6 +184,11 @@ def detect_video_layout(
 
     width = width if width % 2 == 0 else width - 1
     height = height if height % 2 == 0 else height - 1
+
+    mode_req = (force_mode or "AUTO").upper()
+    if mode_req == "CENTER_CROP":
+        cap.release()
+        return _make_center_crop_layout(width, height)
 
     detector = None
     if YUNET_MODEL_PATH.exists():
@@ -180,9 +206,12 @@ def detect_video_layout(
             detector = None
 
     duration = max(1.0, end_time - start_time)
+    if sample_count is None:
+        sample_count = max(5, min(20, int(duration / 2.5)))
     sample_intervals = [start_time + duration * (i + 1) / (sample_count + 1) for i in range(sample_count)]
 
     frames_faces = []
+    dynamic_points = []
     for t in sample_intervals:
         frame_idx = int(t * fps)
         cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
@@ -212,6 +241,9 @@ def detect_video_layout(
                     })
             if current_frame_faces:
                 frames_faces.append(current_frame_faces)
+                # Track largest face for dynamic single-speaker crop
+                main_face = max(current_frame_faces, key=lambda f: f["area_ratio"])
+                dynamic_points.append((max(0.0, t - start_time), main_face["cx"]))
         except Exception as e:
             logger.debug(f"Face detect error on frame: {e}")
 
@@ -223,12 +255,26 @@ def detect_video_layout(
     if not all_faces:
         return _make_center_crop_layout(width, height)
 
-    # Heuristic 2: Wajah Kecil di Pojok -> Mode Streaming
     avg_w_ratio = sum(f["w_ratio"] for f in all_faces) / len(all_faces)
     avg_area_ratio = sum(f["area_ratio"] for f in all_faces) / len(all_faces)
     avg_cx = sum(f["cx"] for f in all_faces) / len(all_faces)
     avg_cy = sum(f["cy"] for f in all_faces) / len(all_faces)
 
+    # Explicit override modes
+    if mode_req == "STREAMING":
+        max_face_w = max(f["w"] for f in all_faces)
+        return _make_streaming_layout(width, height, avg_cx, avg_cy, max_face_w)
+    if mode_req == "PODCAST_SPLIT":
+        left_faces = [f for f in all_faces if f["cx"] < 0.5 * width]
+        right_faces = [f for f in all_faces if f["cx"] >= 0.5 * width]
+        left_cx = sorted(f["cx"] for f in left_faces)[len(left_faces) // 2] if left_faces else width * 0.25
+        right_cx = sorted(f["cx"] for f in right_faces)[len(right_faces) // 2] if right_faces else width * 0.75
+        return _make_podcast_split_layout(width, height, left_cx, right_cx)
+    if mode_req == "SINGLE_SPEAKER":
+        median_x = sorted(f["cx"] for f in all_faces)[len(all_faces) // 2]
+        return _make_single_speaker_layout(width, height, median_x, dynamic_points=dynamic_points)
+
+    # Heuristic 2: Wajah Kecil di Pojok -> Mode Streaming
     is_small_face = (avg_w_ratio < 0.20 and avg_area_ratio < 0.05)
     is_in_corner = (
         (avg_cx < 0.35 * width or avg_cx > 0.65 * width) and
@@ -250,9 +296,9 @@ def detect_video_layout(
         if separation >= 0.22:
             return _make_podcast_split_layout(width, height, left_cx, right_cx)
 
-    # Heuristic 4: Wajah Besar / Normal -> Single Speaker Smart Crop 9:16
+    # Heuristic 4: Wajah Besar / Normal -> Single Speaker Dynamic Smart Crop 9:16
     median_x = sorted(f["cx"] for f in all_faces)[len(all_faces) // 2]
-    return _make_single_speaker_layout(width, height, median_x)
+    return _make_single_speaker_layout(width, height, median_x, dynamic_points=dynamic_points)
 
 def detect_speaker_focus(video_path: str, start_time: float, end_time: float, sample_count: int = 5) -> Tuple[int, int, int, int]:
     """Compatibility helper returning single crop box tuple (x, y, w, h)."""
@@ -260,13 +306,25 @@ def detect_speaker_focus(video_path: str, start_time: float, end_time: float, sa
     return layout.get("crop_box", (0, 0, 1080, 1920))
 
 
-def generate_ass_subtitles(words: List[Dict[str, Any]], clip_start_time: float, output_ass_path: str):
+SPEAKER_COLORS = [
+    "&H00FFFFFF",  # White (Speaker 0)
+    "&H0000FFFF",  # Yellow (Speaker 1)
+    "&H00FFCC66",  # Cyan-blue (Speaker 2)
+    "&H0099FF99",  # Mint green (Speaker 3)
+]
+
+def generate_ass_subtitles(
+    words: List[Dict[str, Any]],
+    clip_start_time: float,
+    output_ass_path: str,
+    hook_title: str = None
+):
     """
-    Generate ASS subtitle with word-by-word pop-up animation:
-    - Text: Pure white (&H00FFFFFF)
+    Generate ASS subtitle with 1-word-at-a-time pop-up animation:
+    - Text: White (or speaker-colored when diarization labels are present)
     - Stroke: Solid black outline (&H00000000)
     - Pop-up animation: scale up to 125% then snap to 100% per word
-    - Perfect sync: matches WhisperX word timestamps
+    - Optional 3-second top hook title overlay
     """
     Path(output_ass_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -279,12 +337,18 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: PopUp,Arial Black,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,40,40,460,1
+Style: HookTitle,Arial Black,56,&H0000FFFF,&H00FFFFFF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,3,8,0,8,60,60,180,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events = []
 
+    if hook_title and hook_title.strip():
+        clean_title = hook_title.strip().replace("\n", " ")[:70]
+        events.append(f"Dialogue: 1,0:00:00.00,0:00:03.20,HookTitle,,0,0,0,,{clean_title}")
+
+    speaker_map = {}
     for w in words:
         word_text = w.get("word", "").strip()
         if not word_text:
@@ -299,9 +363,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         start_str = _format_ass_timestamp(rel_start)
         end_str = _format_ass_timestamp(rel_end)
 
-        # Viral word popup animation:
-        # \\fscx125\\fscy125 (starts 125% zoomed) -> \\t(0,70,\\fscx100\\fscy100) (animates down to 100% in 70ms)
-        popup_tag = "{\\fscx125\\fscy125\\t(0,70,\\fscx100\\fscy100)}"
+        color_tag = ""
+        spk = w.get("speaker")
+        if spk:
+            if spk not in speaker_map:
+                speaker_map[spk] = SPEAKER_COLORS[len(speaker_map) % len(SPEAKER_COLORS)]
+            if speaker_map[spk] != "&H00FFFFFF":
+                color_tag = f"\\c{speaker_map[spk]}"
+
+        # Viral 1-word popup animation: 125% -> 100% in 70ms
+        popup_tag = f"{{\\fscx125\\fscy125\\t(0,70,\\fscx100\\fscy100){color_tag}}}"
         events.append(f"Dialogue: 0,{start_str},{end_str},PopUp,,0,0,0,,{popup_tag}{word_text}")
 
     content = header + "\n".join(events) + "\n"
@@ -325,17 +396,20 @@ def render_vertical_clip(
     start_time: float,
     end_time: float,
     output_path: str,
-    subtitle_ass_path: str = None
-) -> str:
+    subtitle_ass_path: str = None,
+    force_mode: str = "AUTO",
+    normalize_audio: bool = True
+) -> Dict[str, Any]:
     """
     Renders 9:16 vertical clip cropped to active speaker recognition box,
-    scales to 1080x1920, and burns in word-by-word animated subtitles.
+    scales to 1080x1920, normalizes audio loudness, and burns in 1-word subtitles.
+    Returns dict with output_path and detected layout mode.
     """
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     duration = max(1.0, end_time - start_time)
 
-    # 1. Automatic heuristic layout detection
-    layout = detect_video_layout(video_path, start_time, end_time)
+    # 1. Automatic heuristic layout detection (or explicit override)
+    layout = detect_video_layout(video_path, start_time, end_time, force_mode=force_mode)
     logger.info(f"Framing strategy: [{layout['mode']}] {layout['description']}")
 
     encoder = Config.VIDEO_ENCODER
@@ -362,10 +436,16 @@ def render_vertical_clip(
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "192k",
+    ]
+
+    if normalize_audio:
+        cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"])
+
+    cmd.extend([
         "-avoid_negative_ts", "make_zero",
         "-movflags", "+faststart",
         str(output_path)
-    ]
+    ])
 
     if encoder == "libx264":
         cmd.extend(["-preset", "veryfast", "-crf", "22"])
@@ -384,4 +464,4 @@ def render_vertical_clip(
             logger.error(f"FFmpeg render failed: {result.stderr}")
             raise RuntimeError(f"FFmpeg render error: {result.stderr}")
 
-    return output_path
+    return {"output_path": output_path, "layout_mode": layout["mode"]}
