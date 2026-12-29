@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Proses Pipeline &mdash; {{ project.title }}{% endblock %}
+{% block title %}Proses Pipeline - {{ project.title }}{% endblock %}
 
 {% block content %}
 <script type="application/json" id="initial-job-data">
@@ -224,6 +224,37 @@
 
         <!-- Tab 4: Critic Loop Details -->
         <div x-show="activeTab === 'critic'" class="space-y-3">
+            <!-- Active Criteria & Prompt Summary -->
+            <div class="mono-card rounded-xl p-4 space-y-2.5">
+                <div class="flex items-center justify-between border-b border-mono-800 pb-2">
+                    <span class="text-xs font-bold text-white">Kriteria &amp; Prompt Penilaian (3-Step Quality Critic)</span>
+                    <a href="{{ base_path }}/settings" class="text-xs font-semibold text-white hover:underline">Edit di Pengaturan &rarr;</a>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    <div class="bg-mono-950 p-2.5 rounded-lg border border-mono-850">
+                        <span class="font-mono text-mono-500 block">STEP 1 ({{ 'AKTIF' if critic_config.step1.enabled else 'SKIP' }})</span>
+                        <span class="text-white font-semibold">{{ critic_config.step1.criteria_label }}</span>
+                        <span class="text-mono-400 block">Min skor: {{ critic_config.step1.min_score }}/10, tol: {{ critic_config.step1.duration_tolerance }}s</span>
+                    </div>
+                    <div class="bg-mono-950 p-2.5 rounded-lg border border-mono-850">
+                        <span class="font-mono text-mono-500 block">STEP 2 ({{ 'AKTIF' if critic_config.step2.enabled else 'SKIP' }})</span>
+                        <span class="text-white font-semibold">{{ critic_config.step2.criteria_label }}</span>
+                        <span class="text-mono-400 block">Min file: {{ critic_config.step2.min_file_size_bytes }} bytes</span>
+                    </div>
+                    <div class="bg-mono-950 p-2.5 rounded-lg border border-mono-850">
+                        <span class="font-mono text-mono-500 block">STEP 3 ({{ 'AKTIF' if critic_config.step3.enabled else 'SKIP' }})</span>
+                        <span class="text-white font-semibold">{{ critic_config.step3.criteria_label }}</span>
+                        <span class="text-mono-400 block">Max jeda awal: {{ critic_config.step3.max_leading_silence }}s</span>
+                    </div>
+                </div>
+                <details class="text-[11px] text-mono-400">
+                    <summary class="cursor-pointer hover:text-white font-mono">Lihat System &amp; User Prompt Step 1</summary>
+                    <pre class="mt-2 p-2.5 rounded-lg bg-mono-950 border border-mono-850 text-mono-300 font-mono whitespace-pre-wrap break-words max-h-48 overflow-y-auto">{{ critic_config.step1.system_prompt }}
+
+{{ critic_config.step1.user_prompt_template }}</pre>
+                </details>
+            </div>
+
             <template x-if="(details.critic_reviews || []).length === 0">
                 <div class="mono-card rounded-2xl p-12 text-center text-xs text-mono-500">
                     <p>Critic Loop akan mengaudit setiap klip segera setelah video selesai di-render.</p>

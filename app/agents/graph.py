@@ -29,8 +29,7 @@ def node_transcribe(state: ClipSmithState) -> Dict[str, Any]:
     logger.info(f"[{project_id}] Transcribing audio with word alignment...")
     transcript_data = transcribe_audio(
         audio_path,
-        language=state.get("language", Config.WHISPER_LANGUAGE),
-        enable_diarization=bool(state.get("enable_diarization", False))
+        language=state.get("language", Config.WHISPER_LANGUAGE)
     )
 
     # Save full transcript into project results folder
@@ -103,7 +102,8 @@ def node_critic_pre(state: ClipSmithState) -> Dict[str, Any]:
         segments,
         revision_count=rev,
         min_duration=min_dur,
-        max_duration=max_dur
+        max_duration=max_dur,
+        critic_config=state.get("critic_config")
     )
 
     # Apply snapped word boundaries immediately if acceptable
@@ -147,9 +147,8 @@ def node_editor(state: ClipSmithState) -> Dict[str, Any]:
     sub_path = os.path.join(clip_dir, "subtitle.ass")
     out_video = os.path.join(clip_dir, "video.mp4")
 
-    hook_title = candidate.get("summary") if state.get("hook_overlay") else None
     if words_in_range:
-        generate_ass_subtitles(words_in_range, start_t, sub_path, hook_title=hook_title)
+        generate_ass_subtitles(words_in_range, start_t, sub_path)
     else:
         sub_path = None
 
@@ -182,7 +181,8 @@ def node_critic(state: ClipSmithState) -> Dict[str, Any]:
         pre_res,
         candidate,
         rendered_video_path=state.get("rendered_clip_path"),
-        subtitle_ass_path=state.get("subtitle_ass_path")
+        subtitle_ass_path=state.get("subtitle_ass_path"),
+        critic_config=state.get("critic_config")
     )
 
     return {

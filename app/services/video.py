@@ -306,25 +306,16 @@ def detect_speaker_focus(video_path: str, start_time: float, end_time: float, sa
     return layout.get("crop_box", (0, 0, 1080, 1920))
 
 
-SPEAKER_COLORS = [
-    "&H00FFFFFF",  # White (Speaker 0)
-    "&H0000FFFF",  # Yellow (Speaker 1)
-    "&H00FFCC66",  # Cyan-blue (Speaker 2)
-    "&H0099FF99",  # Mint green (Speaker 3)
-]
-
 def generate_ass_subtitles(
     words: List[Dict[str, Any]],
     clip_start_time: float,
-    output_ass_path: str,
-    hook_title: str = None
+    output_ass_path: str
 ):
     """
     Generate ASS subtitle with 1-word-at-a-time pop-up animation:
-    - Text: White (or speaker-colored when diarization labels are present)
+    - Text: White
     - Stroke: Solid black outline (&H00000000)
     - Pop-up animation: scale up to 125% then snap to 100% per word
-    - Optional 3-second top hook title overlay
     """
     Path(output_ass_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -337,18 +328,12 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: PopUp,Arial Black,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,40,40,460,1
-Style: HookTitle,Arial Black,56,&H0000FFFF,&H00FFFFFF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,3,8,0,8,60,60,180,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events = []
 
-    if hook_title and hook_title.strip():
-        clean_title = hook_title.strip().replace("\n", " ")[:70]
-        events.append(f"Dialogue: 1,0:00:00.00,0:00:03.20,HookTitle,,0,0,0,,{clean_title}")
-
-    speaker_map = {}
     for w in words:
         word_text = w.get("word", "").strip()
         if not word_text:
@@ -363,16 +348,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         start_str = _format_ass_timestamp(rel_start)
         end_str = _format_ass_timestamp(rel_end)
 
-        color_tag = ""
-        spk = w.get("speaker")
-        if spk:
-            if spk not in speaker_map:
-                speaker_map[spk] = SPEAKER_COLORS[len(speaker_map) % len(SPEAKER_COLORS)]
-            if speaker_map[spk] != "&H00FFFFFF":
-                color_tag = f"\\c{speaker_map[spk]}"
-
         # Viral 1-word popup animation: 125% -> 100% in 70ms
-        popup_tag = f"{{\\fscx125\\fscy125\\t(0,70,\\fscx100\\fscy100){color_tag}}}"
+        popup_tag = "{\\fscx125\\fscy125\\t(0,70,\\fscx100\\fscy100)}"
         events.append(f"Dialogue: 0,{start_str},{end_str},PopUp,,0,0,0,,{popup_tag}{word_text}")
 
     content = header + "\n".join(events) + "\n"

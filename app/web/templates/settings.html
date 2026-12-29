@@ -1,0 +1,242 @@
+{% extends "base.html" %}
+
+{% block title %}Kriteria Penilaian 3-Step Critic - ClipSmith{% endblock %}
+
+{% block content %}
+<script type="application/json" id="critic-config-data">
+{{ critic_config | tojson }}
+</script>
+
+<div x-data="criticSettings()" class="max-w-4xl mx-auto space-y-8">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-mono-800 pb-5">
+        <div>
+            <span class="text-xs font-mono uppercase tracking-wider text-mono-400">Konfigurasi Pribadi Akun</span>
+            <h1 class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-1">3-Step Quality Critic</h1>
+            <p class="text-xs text-mono-400 mt-1">Edit kriteria dan prompt penilaian untuk akun <span class="font-mono text-mono-200">{{ current_user.email }}</span>. Perubahan hanya berlaku untuk proyek Anda sendiri.</p>
+        </div>
+        <button @click="resetDefaults()" :disabled="saving" class="mono-button px-4 py-2 rounded-xl text-xs font-semibold text-mono-300 hover:text-white bg-mono-900 hover:bg-mono-850 border border-mono-800 cursor-pointer shrink-0">
+            Reset Default
+        </button>
+    </div>
+
+    <div x-show="notice" x-cloak class="p-3.5 rounded-xl text-xs border"
+        :class="noticeType === 'error' ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'"
+        x-text="notice">
+    </div>
+
+    <!-- Step 1: Highlight & LLM Prompt -->
+    <div class="mono-card rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between border-b border-mono-800 pb-3">
+            <div>
+                <span class="text-[11px] font-mono text-mono-500 uppercase">Step 1 / Pre-Render</span>
+                <h2 class="text-base font-bold text-white">Evaluasi Highlight &amp; Prompt LLM</h2>
+            </div>
+            <label class="inline-flex items-center gap-2 text-xs text-mono-300 cursor-pointer">
+                <input type="checkbox" x-model="cfg.step1.enabled" class="rounded bg-mono-900 border-mono-700">
+                <span>Aktif</span>
+            </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="sm:col-span-1">
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Label Kriteria</label>
+                <input type="text" maxlength="160" x-model="cfg.step1.criteria_label"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Skor Minimum Lolos (1–10)</label>
+                <input type="number" step="0.5" min="1" max="10" x-model.number="cfg.step1.min_score"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Toleransi Durasi (detik)</label>
+                <input type="number" step="1" min="0" max="30" x-model.number="cfg.step1.duration_tolerance"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+        </div>
+
+        <div>
+            <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">System Prompt (Peran Critic LLM)</label>
+            <textarea rows="4" maxlength="2000" x-model="cfg.step1.system_prompt"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-mono-950 border border-mono-800 text-mono-200 font-mono text-xs leading-relaxed outline-none focus:border-white"></textarea>
+        </div>
+
+        <div>
+            <div class="flex items-center justify-between mb-1">
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400">User Prompt Template</label>
+                <span class="text-[11px] font-mono text-mono-500">Placeholder: {clip_text}, {hook_reason}</span>
+            </div>
+            <textarea rows="10" maxlength="3000" x-model="cfg.step1.user_prompt_template"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-mono-950 border border-mono-800 text-mono-200 font-mono text-xs leading-relaxed outline-none focus:border-white"></textarea>
+        </div>
+    </div>
+
+    <!-- Step 2: Video Edit Quality -->
+    <div class="mono-card rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between border-b border-mono-800 pb-3">
+            <div>
+                <span class="text-[11px] font-mono text-mono-500 uppercase">Step 2 / Post-Render</span>
+                <h2 class="text-base font-bold text-white">Kualitas &amp; Integritas Video 9:16</h2>
+            </div>
+            <label class="inline-flex items-center gap-2 text-xs text-mono-300 cursor-pointer">
+                <input type="checkbox" x-model="cfg.step2.enabled" class="rounded bg-mono-900 border-mono-700">
+                <span>Aktif</span>
+            </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Label Kriteria</label>
+                <input type="text" maxlength="160" x-model="cfg.step2.criteria_label"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Ukuran File Minimal (bytes)</label>
+                <input type="number" step="1000" min="1000" max="50000000" x-model.number="cfg.step2.min_file_size_bytes"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+        </div>
+    </div>
+
+    <!-- Step 3: Subtitle & Audio Sync -->
+    <div class="mono-card rounded-2xl p-6 space-y-4">
+        <div class="flex items-center justify-between border-b border-mono-800 pb-3">
+            <div>
+                <span class="text-[11px] font-mono text-mono-500 uppercase">Step 3 / Post-Render</span>
+                <h2 class="text-base font-bold text-white">Sinkronisasi Subtitle &amp; Audio</h2>
+            </div>
+            <label class="inline-flex items-center gap-2 text-xs text-mono-300 cursor-pointer">
+                <input type="checkbox" x-model="cfg.step3.enabled" class="rounded bg-mono-900 border-mono-700">
+                <span>Aktif</span>
+            </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Label Kriteria</label>
+                <input type="text" maxlength="160" x-model="cfg.step3.criteria_label"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+            <div>
+                <label class="block text-[11px] font-semibold uppercase tracking-wider text-mono-400 mb-1">Maks. Jeda Hening Awal (detik)</label>
+                <input type="number" step="0.5" min="0" max="60" x-model.number="cfg.step3.max_leading_silence"
+                    class="w-full px-3 py-2 rounded-xl bg-mono-900 border border-mono-800 text-white text-xs outline-none focus:border-white">
+            </div>
+        </div>
+
+        <label class="inline-flex items-center gap-2 text-xs text-mono-300 cursor-pointer">
+            <input type="checkbox" x-model="cfg.step3.require_words" class="rounded bg-mono-900 border-mono-700">
+            <span>Tampilkan peringatan jika tidak ada kata terdeteksi untuk subtitle</span>
+        </label>
+    </div>
+
+    <div class="flex items-center justify-end gap-3">
+        <button @click="saveConfig()" :disabled="saving" class="mono-button px-6 py-2.5 rounded-xl text-sm font-bold bg-white text-mono-950 hover:bg-mono-200 cursor-pointer disabled:opacity-50">
+            <span x-text="saving ? 'Menyimpan...' : 'Simpan Konfigurasi Saya'"></span>
+        </button>
+    </div>
+
+    <!-- Floating Toast Notification (selalu terlihat tanpa perlu scroll ke atas) -->
+    <div
+        x-show="notice"
+        x-cloak
+        x-transition:enter="transition ease-out duration-200"
+        x-transition:enter-start="opacity-0 translate-y-2"
+        x-transition:enter-end="opacity-100 translate-y-0"
+        x-transition:leave="transition ease-in duration-150"
+        x-transition:leave-start="opacity-100 translate-y-0"
+        x-transition:leave-end="opacity-0 translate-y-2"
+        class="fixed bottom-6 right-6 z-[90] flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl border text-xs font-semibold backdrop-blur-md"
+        :class="noticeType === 'error' ? 'bg-rose-950/95 border-rose-500/40 text-rose-200' : 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'"
+        role="status"
+        aria-live="polite"
+    >
+        <svg x-show="noticeType !== 'error'" class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
+        </svg>
+        <svg x-show="noticeType === 'error'" class="w-4 h-4 text-rose-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+        <span x-text="notice"></span>
+        <button @click="notice = ''" type="button" class="ml-1 opacity-70 hover:opacity-100 cursor-pointer" aria-label="Tutup">&times;</button>
+    </div>
+</div>
+
+<script>
+function criticSettings() {
+    const raw = JSON.parse(document.getElementById('critic-config-data').textContent || '{}');
+    return {
+        cfg: raw,
+        saving: false,
+        notice: '',
+        noticeType: 'success',
+        noticeTimer: null,
+
+        showNotice(message, type = 'success') {
+            this.notice = message;
+            this.noticeType = type;
+            if (this.noticeTimer) clearTimeout(this.noticeTimer);
+            this.noticeTimer = setTimeout(() => {
+                this.notice = '';
+            }, 3500);
+        },
+
+        async saveConfig() {
+            this.saving = true;
+            this.notice = '';
+            try {
+                const res = await fetch('{{ base_path }}/api/settings/critic', {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': window.getCsrfToken()
+                    },
+                    body: JSON.stringify(this.cfg)
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    this.cfg = data.critic_config;
+                    this.showNotice(data.message || 'Prompt & konfigurasi berhasil disimpan.', 'success');
+                } else {
+                    this.showNotice(data.error || 'Gagal menyimpan konfigurasi.', 'error');
+                }
+            } catch (e) {
+                this.showNotice('Kesalahan jaringan saat menyimpan.', 'error');
+            } finally {
+                this.saving = false;
+            }
+        },
+
+        async resetDefaults() {
+            const ok = await window.showConfirmModal({
+                title: 'Reset Kriteria Default?',
+                message: 'Semua prompt dan angka kriteria penilaian akun Anda akan dikembalikan ke nilai bawaan.',
+                confirmText: 'Ya, Reset',
+                cancelText: 'Batal',
+                isDanger: true
+            });
+            if (!ok) return;
+
+            this.saving = true;
+            try {
+                const res = await fetch('{{ base_path }}/api/settings/critic/reset', {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': window.getCsrfToken() }
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    this.cfg = data.critic_config;
+                    this.showNotice(data.message || 'Kriteria dikembalikan ke default.', 'success');
+                } else {
+                    this.showNotice(data.error || 'Gagal mereset konfigurasi.', 'error');
+                }
+            } catch (e) {
+                this.showNotice('Kesalahan jaringan saat mereset.', 'error');
+            } finally {
+                this.saving = false;
+            }
+        }
+    };
+}
+</script>
+{% endblock %}

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}ClipSmith &mdash; Autonomous AI Video Clipper{% endblock %}
+{% block title %}ClipSmith - Autonomous AI Video Clipper{% endblock %}
 
 {% block content %}
 <div class="space-y-12 max-w-4xl mx-auto">
@@ -22,6 +22,7 @@
     <!-- Upload Card -->
     <div x-data="{ sourceMode: 'file', isDropping: false, fileName: '', fileSize: '', isSubmitting: false }" class="mono-card rounded-2xl p-6 sm:p-8 shadow-xl">
         <form action="{{ base_path }}/upload" method="POST" enctype="multipart/form-data" @submit="isSubmitting = true" class="space-y-5">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <!-- Project Title Input -->
             <div>
                 <label for="title" class="block text-xs font-semibold uppercase tracking-wider text-mono-300 mb-1.5">Nama Proyek (Opsional)</label>
@@ -124,15 +125,35 @@
                 </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-5 text-xs text-mono-300">
-                <label class="inline-flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" name="hook_overlay" class="rounded bg-mono-900 border-mono-700 text-white focus:ring-0">
-                    <span>Judul Hook Overlay (3 detik awal)</span>
-                </label>
-                <label class="inline-flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" name="enable_diarization" class="rounded bg-mono-900 border-mono-700 text-white focus:ring-0">
-                    <span>Speaker Diarization (butuh HF_TOKEN)</span>
-                </label>
+            <!-- Active 3-Step Critic Criteria Preview -->
+            <div class="rounded-xl bg-mono-950 border border-mono-850 p-4 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-mono uppercase tracking-wider text-mono-400">Kriteria 3-Step Quality Critic Aktif</span>
+                    <a href="{{ base_path }}/settings" class="text-xs font-semibold text-white hover:underline">Edit Prompt &amp; Kriteria &rarr;</a>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-mono-300">
+                    <div class="p-2 rounded-lg bg-mono-900 border border-mono-800">
+                        <span class="font-mono text-mono-500 block">1. {{ 'AKTIF' if critic_config.step1.enabled else 'SKIP' }}</span>
+                        <span class="text-white font-medium">{{ critic_config.step1.criteria_label }}</span>
+                        <span class="block text-mono-400 mt-0.5">Skor min: {{ critic_config.step1.min_score }}/10</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-mono-900 border border-mono-800">
+                        <span class="font-mono text-mono-500 block">2. {{ 'AKTIF' if critic_config.step2.enabled else 'SKIP' }}</span>
+                        <span class="text-white font-medium">{{ critic_config.step2.criteria_label }}</span>
+                        <span class="block text-mono-400 mt-0.5">Min size: {{ critic_config.step2.min_file_size_bytes }} B</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-mono-900 border border-mono-800">
+                        <span class="font-mono text-mono-500 block">3. {{ 'AKTIF' if critic_config.step3.enabled else 'SKIP' }}</span>
+                        <span class="text-white font-medium">{{ critic_config.step3.criteria_label }}</span>
+                        <span class="block text-mono-400 mt-0.5">Max silence: {{ critic_config.step3.max_leading_silence }}s</span>
+                    </div>
+                </div>
+                <details class="text-[11px] text-mono-400">
+                    <summary class="cursor-pointer hover:text-white font-mono">Lihat prompt penilaian Step 1</summary>
+                    <pre class="mt-2 p-2.5 rounded-lg bg-mono-900 border border-mono-800 text-mono-300 font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{{ critic_config.step1.system_prompt }}
+
+{{ critic_config.step1.user_prompt_template }}</pre>
+                </details>
             </div>
 
             <!-- Submit Button -->

@@ -89,6 +89,10 @@ class ClipWorker:
                 # Download from URL via yt-dlp if source_url is provided
                 source_url = (options.get("source_url") or "").strip()
                 if source_url and (not project.video_path or not os.path.exists(project.video_path)):
+                    from app.core.security import is_safe_external_url
+                    if not is_safe_external_url(source_url):
+                        raise ValueError("URL video tidak diizinkan (hanya URL publik http/https).")
+
                     job.step = "DOWNLOADING"
                     job.progress = 5
                     job.message = "Mengunduh video dari URL menggunakan yt-dlp..."
@@ -103,6 +107,7 @@ class ClipWorker:
                         "merge_output_format": "mp4",
                         "quiet": True,
                         "no_warnings": True,
+                        "noplaylist": True,
                     }
                     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                         info = ydl.extract_info(source_url, download=True)
@@ -123,6 +128,10 @@ class ClipWorker:
                 job.status_detail = json.dumps(status_data)
                 db.session.commit()
 
+                from app.models import User
+                owner = db.session.get(User, project.user_id) if project.user_id else None
+                critic_config = owner.get_critic_config() if owner else None
+
                 graph = build_clipsmith_graph()
                 initial_state = {
                     "project_id": project.id,
@@ -131,8 +140,7 @@ class ClipWorker:
                     "language": options.get("language", Config.WHISPER_LANGUAGE),
                     "min_duration": int(options.get("min_duration", Config.DEFAULT_MIN_DURATION)),
                     "max_duration": int(options.get("max_duration", Config.DEFAULT_MAX_DURATION)),
-                    "hook_overlay": bool(options.get("hook_overlay", False)),
-                    "enable_diarization": bool(options.get("enable_diarization", False)),
+                    "critic_config": critic_config,
                 }
 
                 # Stream execution step-by-step

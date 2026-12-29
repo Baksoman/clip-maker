@@ -41,8 +41,7 @@ class ClipSmithState(TypedDict, total=False):
     language: str
     min_duration: int
     max_duration: int
-    hook_overlay: bool
-    enable_diarization: bool
+    critic_config: Dict[str, Any]
 
     # Transcript data
     transcript: Dict[str, Any]

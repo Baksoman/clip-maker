@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Galeri Klip &mdash; ClipSmith{% endblock %}
+{% block title %}Galeri Klip - ClipSmith{% endblock %}
 
 {% block content %}
 <div x-data="clipsManager()" class="space-y-8">
@@ -194,7 +194,9 @@
                             <div class="flex items-center justify-between mb-1">
                                 <span class="text-[10px] font-mono text-mono-500 uppercase tracking-wider">Judul Klip</span>
                                 <button 
-                                    @click="copyText('{{ clip.title|replace('\'', '\\\'') if clip.title else '' }}', 'title-{{ clip.id }}')"
+                                    :data-copy="$el.getAttribute('data-val')"
+                                    data-val="{{ clip.title or '' }}"
+                                    @click="copyText($el.dataset.val, 'title-{{ clip.id }}')"
                                     class="text-[11px] font-mono text-mono-400 hover:text-white cursor-pointer"
                                 >
                                     <span x-text="copiedItem === 'title-{{ clip.id }}' ? 'Tersalin!' : 'Salin'"></span>
@@ -208,7 +210,8 @@
                             <div class="flex items-center justify-between mb-1">
                                 <span class="text-[10px] font-mono text-mono-500 uppercase tracking-wider">Caption</span>
                                 <button 
-                                    @click="copyText('{{ clip.caption|replace('\'', '\\\'') if clip.caption else '' }}', 'caption-{{ clip.id }}')"
+                                    data-val="{{ clip.caption or '' }}"
+                                    @click="copyText($el.dataset.val, 'caption-{{ clip.id }}')"
                                     class="text-[11px] font-mono text-mono-400 hover:text-white cursor-pointer"
                                 >
                                     <span x-text="copiedItem === 'caption-{{ clip.id }}' ? 'Tersalin!' : 'Salin'"></span>
@@ -222,7 +225,8 @@
                             <div class="flex items-center justify-between mb-1">
                                 <span class="text-[10px] font-mono text-mono-500 uppercase tracking-wider">Hashtags</span>
                                 <button 
-                                    @click="copyText('{{ clip.hashtags|replace('\'', '\\\'') if clip.hashtags else '' }}', 'hash-{{ clip.id }}')"
+                                    data-val="{{ clip.hashtags or '' }}"
+                                    @click="copyText($el.dataset.val, 'hash-{{ clip.id }}')"
                                     class="text-[11px] font-mono text-mono-400 hover:text-white cursor-pointer"
                                 >
                                     <span x-text="copiedItem === 'hash-{{ clip.id }}' ? 'Tersalin!' : 'Salin'"></span>
@@ -242,7 +246,7 @@
                 {% endif %}
 
                 <!-- Manual Trim, Subtitle Edit & Re-render -->
-                <div x-data="{ openEdit: false, start: {{ clip.start_time }}, end: {{ clip.end_time }}, layout: '{{ clip.layout_mode or 'AUTO' }}', hookOverlay: false, subText: '', rendering: false, msg: '' }" class="pt-2 border-t border-mono-800/80">
+                <div x-data="{ openEdit: false, start: {{ clip.start_time }}, end: {{ clip.end_time }}, layout: '{{ clip.layout_mode or 'AUTO' }}', subText: '', rendering: false, msg: '' }" class="pt-2 border-t border-mono-800/80">
                     <button @click="openEdit = !openEdit" class="text-xs font-mono text-mono-400 hover:text-white flex items-center gap-1.5">
                         <span x-text="openEdit ? '▼ Tutup Editor Manual' : '▶ Trim / Edit Subtitle / Ganti Layout'"></span>
                     </button>
@@ -271,18 +275,14 @@
                             <label class="block text-[10px] font-mono text-mono-500 mb-1">Koreksi Teks Subtitle (opsional, tetap 1 kata per popup)</label>
                             <textarea x-model="subText" rows="2" placeholder="Kosongkan untuk pakai transkrip asli..." class="w-full px-2.5 py-1.5 rounded-lg bg-mono-900 border border-mono-800 text-white text-xs"></textarea>
                         </div>
-                        <div class="flex items-center justify-between gap-2">
-                            <label class="inline-flex items-center gap-1.5 text-[11px] text-mono-400 cursor-pointer">
-                                <input type="checkbox" x-model="hookOverlay" class="rounded bg-mono-900 border-mono-700">
-                                <span>Hook Overlay 3s</span>
-                            </label>
+                        <div class="flex items-center justify-end gap-2">
                             <button
                                 @click="
                                     rendering = true; msg = '';
                                     fetch('{{ base_path }}/api/clips/{{ clip.id }}/rerender', {
                                         method: 'POST',
-                                        headers: {'Content-Type': 'application/json'},
-                                        body: JSON.stringify({ start_time: start, end_time: end, layout_mode: layout, hook_overlay: hookOverlay, subtitle_text: subText })
+                                        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': window.getCsrfToken()},
+                                        body: JSON.stringify({ start_time: start, end_time: end, layout_mode: layout, subtitle_text: subText })
                                     })
                                     .then(r => r.json())
                                     .then(d => {
@@ -333,7 +333,10 @@ function clipsManager() {
             if (!ok) return;
 
             try {
-                const res = await fetch(`{{ base_path }}/api/clips/${clipId}`, { method: 'DELETE' });
+                const res = await fetch(`{{ base_path }}/api/clips/${clipId}`, {
+                    method: 'DELETE',
+                    headers: { 'X-CSRF-Token': window.getCsrfToken() }
+                });
                 const data = await res.json();
                 if (data.success) {
                     const el = document.getElementById(`clip-card-${clipId}`);
@@ -370,7 +373,10 @@ function clipsManager() {
             if (!ok) return;
 
             try {
-                const res = await fetch(`{{ base_path }}/api/projects/${projectId}`, { method: 'DELETE' });
+                const res = await fetch(`{{ base_path }}/api/projects/${projectId}`, {
+                    method: 'DELETE',
+                    headers: { 'X-CSRF-Token': window.getCsrfToken() }
+                });
                 const data = await res.json();
                 if (data.success) {
                     // If viewing specific project detail, navigate back to /clips

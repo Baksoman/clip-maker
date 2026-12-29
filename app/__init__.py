@@ -1,5 +1,6 @@
 import os
-from flask import Flask, request
+import secrets
+from flask import Flask, request, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.config import Config
 from app.db import db
@@ -29,6 +30,9 @@ def create_app(config_class=Config):
         if "sqlite" in app.config["SQLALCHEMY_DATABASE_URI"]:
             with db.engine.connect() as conn:
                 from sqlalchemy import text
+                proj_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(projects);")).fetchall()]
+                if "user_id" not in proj_cols:
+                    conn.execute(text("ALTER TABLE projects ADD COLUMN user_id VARCHAR(36);"))
                 job_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(jobs);")).fetchall()]
                 if "status_detail" not in job_cols:
                     conn.execute(text("ALTER TABLE jobs ADD COLUMN status_detail TEXT;"))
@@ -42,31 +46,40 @@ def create_app(config_class=Config):
     # Support reverse proxies like JupyterHub / jupyter-server-proxy
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
-    # Context processor to inject base_path into all templates
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+
+    # Context processor to inject base_path, current_user, and csrf_token into all templates
     @app.context_processor
-    def inject_base_path():
-        """
-        Auto-detect base path from proxy headers or use configured APPLICATION_ROOT.
-        This makes all URLs work with JupyterLab proxy deployment.
-        
-        Examples:
-        - Local dev: base_path = ""
-        - JupyterLab: base_path = "/user/username/proxy/5005"
-        """
-        # Priority 1: Check X-Forwarded-Prefix header (set by ProxyFix from jupyter-server-proxy)
+    def inject_globals():
         base_path = request.environ.get("HTTP_X_FORWARDED_PREFIX", "").rstrip("/")
-        
-        # Priority 2: Fallback to configured APPLICATION_ROOT
         if not base_path and app.config.get("APPLICATION_ROOT"):
-            base_path = app.config["APPLICATION_ROOT"]
-        
-        # Priority 3: Extract from request.script_root (auto-detected by Flask)
+            cfg_root = app.config["APPLICATION_ROOT"].rstrip("/")
+            if cfg_root:
+                base_path = cfg_root
         if not base_path and request.script_root:
             base_path = request.script_root.rstrip("/")
-        
+
+        if "csrf_token" not in session:
+            session["csrf_token"] = secrets.token_urlsafe(32)
+
+        from app.models import User
+        uid = session.get("user_id")
+        current_user = db.session.get(User, uid) if uid else None
+        if uid and not current_user:
+            session.pop("user_id", None)
+
         return {
             "base_path": base_path,
-            "url_prefix": base_path  # alias for backward compatibility
+            "url_prefix": base_path,
+            "csrf_token": session["csrf_token"],
+            "current_user": current_user,
+            "google_oauth_enabled": bool(app.config.get("GOOGLE_CLIENT_ID") and app.config.get("GOOGLE_CLIENT_SECRET")),
         }
 
     # Register web blueprint

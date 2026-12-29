@@ -6,10 +6,10 @@ from app.config import Config
 
 logger = logging.getLogger(__name__)
 
-def transcribe_audio(audio_path: str, language: str = "auto", enable_diarization: bool = False) -> Dict[str, Any]:
+def transcribe_audio(audio_path: str, language: str = "auto") -> Dict[str, Any]:
     """
     Transcribe audio with word-level timestamps using WhisperX.
-    Supports language='auto' detection and optional speaker diarization (requires HF_TOKEN).
+    Supports language='auto' detection.
     Uses gpu_lock to ensure exclusive GPU usage and unloads model after completion.
     """
     device, compute_type = get_device_and_compute_type(Config.DEVICE, Config.COMPUTE_TYPE)
@@ -55,21 +55,6 @@ def transcribe_audio(audio_path: str, language: str = "auto", enable_diarization
 
             del align_model
             clean_memory()
-
-            # 4. Optional Speaker Diarization (requires HF_TOKEN)
-            if enable_diarization and Config.HF_TOKEN:
-                try:
-                    diarize_cls = getattr(whisperx, "DiarizationPipeline", None)
-                    if diarize_cls is None:
-                        from whisperx.diarize import DiarizationPipeline as diarize_cls
-                    diarize_model = diarize_cls(use_auth_token=Config.HF_TOKEN, device=device)
-                    diarize_segments = diarize_model(audio)
-                    aligned_result = whisperx.assign_word_speakers(diarize_segments, aligned_result)
-                    del diarize_model
-                    clean_memory()
-                    logger.info("Speaker diarization applied.")
-                except Exception as de:
-                    logger.warning(f"Speaker diarization skipped: {de}")
 
             full_text = " ".join([seg.get("text", "").strip() for seg in aligned_result["segments"]])
 

@@ -16,6 +16,7 @@ storage/results/*
 !storage/results/.gitkeep
 storage/temp/*
 !storage/temp/.gitkeep
+storage/.secret_key
 *.db
 *.db-wal
 *.db-shm

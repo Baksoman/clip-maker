@@ -117,33 +117,46 @@ Output a JSON array of highlights with this exact schema:
         }
     ]
 
-def evaluate_clip_with_llm(clip_text: str, hook_reason: str) -> Dict[str, Any]:
+def evaluate_clip_with_llm(
+    clip_text: str,
+    hook_reason: str,
+    system_prompt: str = None,
+    user_prompt_template: str = None
+) -> Dict[str, Any]:
     """
     Critic evaluation via LLM: assesses completeness, standalone context, and hook strength.
+    Accepts optional per-user system_prompt and user_prompt_template.
     """
-    system_prompt = (
+    default_system = (
         "You are a strict viral video quality reviewer. "
         "Assess whether this video segment works as a standalone short clip. "
         "Evaluate on two criteria: 1) Hook strength (1-5), 2) Context completeness (1-5). "
         "Respond ONLY with a JSON object."
     )
+    default_template = (
+        "Review this transcript of a candidate clip:\n"
+        "\"{clip_text}\"\n\n"
+        "Proposed hook: {hook_reason}\n\n"
+        "Respond with this exact JSON format:\n"
+        "{\n"
+        "  \"hook_score\": <1-5>,\n"
+        "  \"completeness_score\": <1-5>,\n"
+        "  \"overall_score\": <1-10>,\n"
+        "  \"is_acceptable\": <true or false>,\n"
+        "  \"critique\": \"<specific feedback>\",\n"
+        "  \"suggestion\": \"<how to adjust start or end boundaries if needed>\"\n"
+        "}"
+    )
 
-    prompt = f"""Review this transcript of a candidate clip:
-\"{clip_text}\"
+    sys_p = (system_prompt or "").strip() or default_system
+    tpl = (user_prompt_template or "").strip() or default_template
 
-Proposed hook: {hook_reason}
+    # Safe placeholder substitution (avoids Python .format() injection/KeyError on arbitrary user braces)
+    prompt = tpl.replace("{clip_text}", str(clip_text)).replace("{hook_reason}", str(hook_reason))
+    if "{clip_text}" not in tpl:
+        prompt = f"{prompt}\n\nTranscript:\n\"{clip_text}\"\nProposed hook: {hook_reason}"
 
-Respond with this exact JSON format:
-{{
-  "hook_score": <1-5>,
-  "completeness_score": <1-5>,
-  "overall_score": <1-10>,
-  "is_acceptable": <true or false>,
-  "critique": "<specific feedback>",
-  "suggestion": "<how to adjust start or end boundaries if needed>"
-}}"""
-
-    response_text = query_ollama(prompt, system=system_prompt)
+    response_text = query_ollama(prompt, system=sys_p)
     parsed = extract_json(response_text)
 
     if isinstance(parsed, dict) and "overall_score" in parsed:
